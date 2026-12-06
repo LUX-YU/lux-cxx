@@ -28,6 +28,8 @@ lux_add_header_self_containment(
     lux/cxx/concurrent/AdmissionGate.hpp
     lux/cxx/concurrent/BlockingQueue.hpp
     lux/cxx/concurrent/BudgetGate.hpp
+    lux/cxx/concurrent/CompletionFlag.hpp
+    lux/cxx/concurrent/Executor.hpp
     lux/cxx/concurrent/LockFreeQueue.hpp
     lux/cxx/concurrent/QueueStatus.hpp
     lux/cxx/concurrent/ThreadPool.hpp

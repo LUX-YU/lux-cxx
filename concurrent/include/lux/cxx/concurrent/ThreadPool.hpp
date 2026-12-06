@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "BlockingQueue.hpp"
+#include "Executor.hpp"
 #include <lux/cxx/core/move_only_function.hpp>
 
 #ifndef ENABLE_EXCEPTIONS
@@ -50,6 +51,44 @@ namespace lux::cxx
         DRAIN,
         ABORT,
     };
+
+    namespace detail
+    {
+        /// Carries a Work through the pool queue. Constructed unarmed on the submitter; the copy
+        /// the queue move-constructs in place is armed. A queued task destroyed without running
+        /// (shutdown_now) therefore still executes its work, on the discarding thread, while a
+        /// refused submission (never constructed in the queue) leaves the work untouched.
+        class PooledWork
+        {
+        public:
+            explicit PooledWork(Work& work) noexcept: work_(&work)
+            {
+            }
+
+            PooledWork(PooledWork&& other) noexcept: work_(std::exchange(other.work_, nullptr)), armed_(true)
+            {
+            }
+
+            PooledWork& operator=(PooledWork&&) = delete;
+
+            ~PooledWork()
+            {
+                if (armed_ && work_ != nullptr)
+                {
+                    work_->execute();
+                }
+            }
+
+            void operator()() noexcept
+            {
+                std::exchange(work_, nullptr)->execute();
+            }
+
+        private:
+            Work* work_;
+            bool armed_{false};
+        };
+    }
 
     /**
      * @brief A handle for a submitted task that allows tracking and control
@@ -144,6 +183,22 @@ namespace lux::cxx
                     // The legacy unbounded queue may allocate.  Detached
                     // submission remains noexcept and reports backpressure if
                     // that allocation cannot be satisfied.
+                    return EQueuePushResult::FULL;
+                }
+            }
+
+            /// Constructs the task inside the queue only when it is accepted.
+            template<class Arg>
+            [[nodiscard]] EQueuePushResult tryEmplace(Arg&& argument) noexcept
+            {
+                try
+                {
+                    return bounded_
+                        ? bounded_->tryEmplace(std::forward<Arg>(argument))
+                        : unbounded_->tryEmplace(std::forward<Arg>(argument));
+                }
+                catch (...)
+                {
                     return EQueuePushResult::FULL;
                 }
             }
@@ -490,6 +545,18 @@ namespace lux::cxx
             return result;
         }
 
+        /// Queue an owner-held Work (see Executor.hpp) without blocking or allocating. A work
+        /// accepted here always executes exactly once: shutdown_now() runs still-queued works on
+        /// the calling thread instead of dropping them.
+        [[nodiscard]] EQueuePushResult trySubmit(Work& work) noexcept
+        {
+            pending_tasks_.fetch_add(1, std::memory_order_acq_rel);
+            const EQueuePushResult result = _tasks.tryEmplace(detail::PooledWork{work});
+            if (result != EQueuePushResult::ACCEPTED)
+                completeTask();
+            return result;
+        }
+
         /// Wait until all accepted tasks have completed. Callers must prevent
         /// concurrent producers if they require a stable shutdown boundary.
         void drain() noexcept
@@ -599,5 +666,19 @@ namespace lux::cxx
         std::atomic<std::size_t>  pending_tasks_{0};
         std::mutex                idle_mutex_;
         std::condition_variable   idle_changed_;
+    };
+
+    template<>
+    struct ExecutorTraits<ThreadPool>
+    {
+        [[nodiscard]] static bool trySubmit(ThreadPool& pool, Work& work) noexcept
+        {
+            return pool.trySubmit(work) == EQueuePushResult::ACCEPTED;
+        }
+
+        [[nodiscard]] static std::size_t concurrency(const ThreadPool& pool) noexcept
+        {
+            return pool.worker_count();
+        }
     };
 }
