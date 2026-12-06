@@ -64,6 +64,7 @@ add_subdirectory(time)
 add_subdirectory(units)
 add_subdirectory(diagnostic)
 add_subdirectory(abi)
+add_subdirectory(dll)
 add_subdirectory(archtype)
 add_subdirectory(event)
 
@@ -88,6 +89,7 @@ set(ENABLE_COMPONENTS
     units
     diagnostic
     abi
+    dll
     archtype
     event
     serialization
